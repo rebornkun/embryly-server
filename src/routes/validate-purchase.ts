@@ -266,16 +266,10 @@ async function processTransaction(txInfo: any, userId: string, res: any) {
       });
     }
 
-    // This user just bought it: the app sets appAccountToken to the signed-in
-    // user's id, and a fresh PURCHASE transaction is minutes old. (Tapping
-    // Subscribe on an Apple ID that's already subscribed returns the old
-    // transaction instead, which doesn't count.)
     const isOwnNewPurchase =
       txInfo.appAccountToken === actualUserId &&
       Date.now() - Number(txInfo.purchaseDate) < 15 * 60 * 1000;
 
-    // Check if transaction has already been processed (e.g. by the webhook,
-    // which often arrives before this call).
     const { data: existingEvents, error: checkError } = await supabase
       .from("subscription_events")
       .select("id, user_id")
@@ -309,8 +303,6 @@ async function processTransaction(txInfo: any, userId: string, res: any) {
         });
       }
       if (!isOwnNewPurchase) {
-        // Processed for another account; never report success to a user who
-        // doesn't actually have the subscription.
         console.warn("⚠️ Transaction processed for a different account:", {
           transactionId: txInfo.transactionId,
           currentUserId: actualUserId,
@@ -330,7 +322,6 @@ async function processTransaction(txInfo: any, userId: string, res: any) {
       );
     }
 
-    // The purchaser takes the subscription over from any other account.
     if (isOwnNewPurchase && txInfo.originalTransactionId) {
       await releaseFromOtherAccounts(txInfo.originalTransactionId, actualUserId);
     }
@@ -587,18 +578,9 @@ router.post("/restore-purchase", async (req, res) => {
       .eq("original_transaction_id", txInfo.originalTransactionId)
       .single();
 
-    // Bought minutes ago (e.g. on the onboarding paywall before signing up):
-    // it belongs to the account the buyer has just signed up or logged in
-    // with, even if this Apple ID's subscription sat on another account. The
-    // transaction can carry an old appAccountToken from that account, so it
-    // can't be used to tell.
-    const isFreshPurchase =
-      txInfo.transactionReason === "PURCHASE" &&
-      Date.now() - Number(txInfo.purchaseDate) < 30 * 60 * 1000;
-
     if (existingSub && existingSub.user_id !== userId) {
       // Subscription belongs to another account
-      if (!allowTransfer && !isFreshPurchase) {
+      if (!allowTransfer) {
         // First call - inform user about the conflict
         return res.status(409).json({
           success: false,

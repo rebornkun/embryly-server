@@ -11,10 +11,6 @@ export async function prepareSubscriptionOwnership(
   transactionInfo: any,
   options: { newPurchase?: boolean } = {},
 ): Promise<string | null> {
-  // A new purchase or resubscribe (SUBSCRIBED notification) belongs to the
-  // account that made it: the app sets appAccountToken to the signed-in
-  // user's id when buying. Any other account holding this Apple
-  // subscription loses it, since one Apple subscription covers one account.
   if (options.newPurchase && isUuid(transactionInfo.appAccountToken)) {
     const purchaserId = transactionInfo.appAccountToken as string;
     if (transactionInfo.originalTransactionId) {
@@ -86,10 +82,6 @@ export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_RE.test(value);
 }
 
-/**
- * Removes this Apple subscription (by original_transaction_id) from any
- * account other than `ownerId`, so it can be granted to `ownerId`.
- */
 export async function releaseFromOtherAccounts(
   originalTransactionId: string,
   ownerId: string,
