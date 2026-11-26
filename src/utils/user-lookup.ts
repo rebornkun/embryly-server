@@ -9,10 +9,27 @@ import { supabase } from "../config/supabase.js";
  */
 export async function prepareSubscriptionOwnership(
   transactionInfo: any,
+  options: { newPurchase?: boolean } = {},
 ): Promise<string | null> {
+  // A new purchase or resubscribe (SUBSCRIBED notification) belongs to the
+  // account that made it: the app sets appAccountToken to the signed-in
+  // user's id when buying. Any other account holding this Apple
+  // subscription loses it, since one Apple subscription covers one account.
+  if (options.newPurchase && isUuid(transactionInfo.appAccountToken)) {
+    const purchaserId = transactionInfo.appAccountToken as string;
+    if (transactionInfo.originalTransactionId) {
+      await releaseFromOtherAccounts(
+        transactionInfo.originalTransactionId,
+        purchaserId,
+      );
+    }
+    console.log("✅ New purchase, user identified via appAccountToken:", purchaserId);
+    return purchaserId;
+  }
+
   // First, identify the correct owner
   const userId = await getUserIdFromTransaction(transactionInfo);
-  
+
   if (!userId || !transactionInfo.originalTransactionId) {
     return userId;
   }
@@ -60,6 +77,41 @@ export async function prepareSubscriptionOwnership(
   }
 
   return userId;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
+}
+
+/**
+ * Removes this Apple subscription (by original_transaction_id) from any
+ * account other than `ownerId`, so it can be granted to `ownerId`.
+ */
+export async function releaseFromOtherAccounts(
+  originalTransactionId: string,
+  ownerId: string,
+) {
+  const { data, error } = await supabase
+    .from("user_subscriptions")
+    .delete()
+    .eq("original_transaction_id", originalTransactionId)
+    .neq("user_id", ownerId)
+    .select("user_id");
+
+  if (error) {
+    console.error("❌ Error releasing subscription from other accounts:", error);
+    throw new Error(`Failed to release subscription: ${error.message}`);
+  }
+  if (data?.length) {
+    console.log("🔁 Subscription moved to purchaser:", {
+      from: data.map((row) => row.user_id),
+      to: ownerId,
+      originalTransactionId,
+    });
+  }
 }
 
 /**

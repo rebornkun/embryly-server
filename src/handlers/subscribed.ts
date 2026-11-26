@@ -8,7 +8,9 @@ import { prepareSubscriptionOwnership } from "../utils/user-lookup.js";
 export async function handleSubscribed(transactionInfo: any, renewalInfo: any) {
   console.log("🎉 New subscription:", transactionInfo.productId);
 
-  const userId = await prepareSubscriptionOwnership(transactionInfo);
+  const userId = await prepareSubscriptionOwnership(transactionInfo, {
+    newPurchase: true,
+  });
 
   if (!userId) {
     console.error(

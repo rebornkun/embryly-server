@@ -10,6 +10,7 @@ import {
   getPlanKeyFromProductId,
   isValidSubscription,
 } from "../utils/product-utils.js";
+import { releaseFromOtherAccounts } from "../utils/user-lookup.js";
 import {
   AppStoreServerAPIClient,
   Order,
@@ -265,19 +266,26 @@ async function processTransaction(txInfo: any, userId: string, res: any) {
       });
     }
 
-    // Check if transaction has already been processed
-    // For /validate-purchase: We check ALL users because appAccountToken already validated above
-    // If appAccountToken is missing (shouldn't happen), we need global check as safety net
-    const { data: existingEvent, error: checkError } = await supabase
+    // This user just bought it: the app sets appAccountToken to the signed-in
+    // user's id, and a fresh PURCHASE transaction is minutes old. (Tapping
+    // Subscribe on an Apple ID that's already subscribed returns the old
+    // transaction instead, which doesn't count.)
+    const isOwnNewPurchase =
+      txInfo.appAccountToken === actualUserId &&
+      Date.now() - Number(txInfo.purchaseDate) < 15 * 60 * 1000;
+
+    // Check if transaction has already been processed (e.g. by the webhook,
+    // which often arrives before this call).
+    const { data: existingEvents, error: checkError } = await supabase
       .from("subscription_events")
       .select("id, user_id")
       .eq("provider", "apple")
       .or(
         `raw_payload->>transactionId.eq.${txInfo.transactionId},raw_payload->transactionInfo->>transactionId.eq.${txInfo.transactionId}`,
       )
-      .single();
+      .limit(1);
 
-    if (checkError && checkError.code !== "PGRST116") {
+    if (checkError) {
       console.error("❌ Error checking existing transaction:", checkError);
       return res.status(500).json({
         success: false,
@@ -285,20 +293,46 @@ async function processTransaction(txInfo: any, userId: string, res: any) {
       });
     }
 
-    if (existingEvent) {
-      console.log(
-        "⚠️ Transaction already processed for this user:",
-        txInfo.transactionId,
-      );
-      // Return success but indicate it was already processed
+    if (existingEvents?.length) {
       const subscriptionInfo = await getSubscriptionInfo(actualUserId);
-      return res.json({
-        success: true,
-        alreadyProcessed: true,
-        message: "Transaction already processed",
-        userId: actualUserId,
-        subscription: subscriptionInfo,
-      });
+      if (subscriptionInfo?.has_subscription) {
+        console.log(
+          "⚠️ Transaction already processed for this user:",
+          txInfo.transactionId,
+        );
+        return res.json({
+          success: true,
+          alreadyProcessed: true,
+          message: "Transaction already processed",
+          userId: actualUserId,
+          subscription: subscriptionInfo,
+        });
+      }
+      if (!isOwnNewPurchase) {
+        // Processed for another account; never report success to a user who
+        // doesn't actually have the subscription.
+        console.warn("⚠️ Transaction processed for a different account:", {
+          transactionId: txInfo.transactionId,
+          currentUserId: actualUserId,
+          ownerId: existingEvents[0].user_id,
+        });
+        return res.status(403).json({
+          success: false,
+          blockedByOtherAccount: true,
+          code: "SUBSCRIPTION_LINKED_TO_OTHER_ACCOUNT",
+          message:
+            "This subscription is linked to another Embryly account. Tap Restore to move it to this account.",
+        });
+      }
+      console.log(
+        "🔁 Transaction was processed for another account; granting to the purchaser:",
+        actualUserId,
+      );
+    }
+
+    // The purchaser takes the subscription over from any other account.
+    if (isOwnNewPurchase && txInfo.originalTransactionId) {
+      await releaseFromOtherAccounts(txInfo.originalTransactionId, actualUserId);
     }
 
     // Check if this subscription (by original_transaction_id) is already linked to a DIFFERENT user
