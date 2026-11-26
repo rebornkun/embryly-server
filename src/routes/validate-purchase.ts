@@ -587,9 +587,18 @@ router.post("/restore-purchase", async (req, res) => {
       .eq("original_transaction_id", txInfo.originalTransactionId)
       .single();
 
+    // Bought minutes ago (e.g. on the onboarding paywall before signing up):
+    // it belongs to the account the buyer has just signed up or logged in
+    // with, even if this Apple ID's subscription sat on another account. The
+    // transaction can carry an old appAccountToken from that account, so it
+    // can't be used to tell.
+    const isFreshPurchase =
+      txInfo.transactionReason === "PURCHASE" &&
+      Date.now() - Number(txInfo.purchaseDate) < 30 * 60 * 1000;
+
     if (existingSub && existingSub.user_id !== userId) {
       // Subscription belongs to another account
-      if (!allowTransfer) {
+      if (!allowTransfer && !isFreshPurchase) {
         // First call - inform user about the conflict
         return res.status(409).json({
           success: false,
